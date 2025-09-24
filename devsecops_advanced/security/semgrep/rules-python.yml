@@ -1,0 +1,18 @@
+rules:
+  - id: python-exec
+    pattern: exec($X)
+    message: "Avoid use of exec(), potential security risk"
+    severity: ERROR
+    languages: [python]
+
+  - id: python-subprocess-shell
+    pattern: subprocess.run($CMD, shell=True)
+    message: "Avoid subprocess with shell=True"
+    severity: WARNING
+    languages: [python]
+
+  - id: python-pickle-load
+    pattern: pickle.load($X)
+    message: "Avoid pickle.load(), can execute arbitrary code"
+    severity: ERROR
+    languages: [python]

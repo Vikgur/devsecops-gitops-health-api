@@ -1,0 +1,18 @@
+rules:
+  - id: terraform-hardcoded-credentials
+    patterns:
+      - pattern: |
+          access_key = "$KEY"
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: ".*"
+    message: "Hardcoded credentials in Terraform variable"
+    severity: ERROR
+    languages: [hcl]
+
+  - id: kubernetes-latest-tag
+    pattern: |
+      image: "*:latest"
+    message: "Avoid using 'latest' tag in Kubernetes manifests"
+    severity: WARNING
+    languages: [yaml]

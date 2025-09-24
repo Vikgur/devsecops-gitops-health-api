@@ -1,0 +1,13 @@
+skip:
+  - K8S_SVC_HOST
+  - K8S_SVC_PORT
+  - SECRET_KEY
+  - DATABASE_URL
+
+exclude:
+  - node_modules
+  - venv
+  - .venv
+  - .tox
+
+fail_fast: true

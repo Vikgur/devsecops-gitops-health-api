@@ -1,0 +1,24 @@
+# Fail, если схема не найдена (best practice для CI/CD)
+ignore-missing-schemas: false
+
+# Запрещаем невалидные манифесты
+strict: true
+
+# Формат отчётов
+output: json
+
+# Дополнительные схемы (например, CRD из k8s/helm)
+schema-location:
+  - "default"
+  - "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/{{ .NormalizedKubernetesVersion }}-standalone-strict/{{ .ResourceKind }}{{ .KindSuffix }}.json"
+
+# Исключения для временных/вендорных файлов
+skip-files:
+  - "charts/bitnami_charts/*"
+  - "helm/values/values-dev/*"
+  - "**/tests/**"
+
+schema-location:
+  - "default"
+  - "kubeconform/schemas"
+  - "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/{{ .NormalizedKubernetesVersion }}-standalone-strict/{{ .ResourceKind }}{{ .KindSuffix }}.json"

@@ -1,0 +1,26 @@
+# Semgrep global config
+skip-unknown-extensions: true
+disable-version-check: true
+strict: true
+
+# Исключаем шумные директории
+ignore:
+  - node_modules
+  - .venv
+  - venv
+  - dist
+  - build
+  - artifacts
+  - charts/bitnami_charts
+  - helm/values/values-dev
+
+# Отчётность
+output:
+  format: sarif
+  path: reports/semgrep/semgrep-report.sarif
+
+# Подключаем кастомные правила
+rules:
+  - semgrep/rules-iac.yml
+  - semgrep/rules-js.yml
+  - semgrep/rules-python.yml

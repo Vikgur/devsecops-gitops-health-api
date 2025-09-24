@@ -1,0 +1,20 @@
+checks:
+  # Категории best practice: можно включать/выключать по политике
+  reliability: true
+  efficiency: true
+  security: true
+
+# Уровень "жёсткости": в проде — mandatory
+set-exit-code: true
+
+# Игнорируем dev-файлы и вендорные чарты
+ignore-paths:
+  - "helm/values/values-dev/"
+  - "charts/bitnami_charts/"
+  - "**/tests/**"
+
+# Формат отчёта
+output-format: json
+
+# Min severity: всё от medium и выше
+audit-severity: medium

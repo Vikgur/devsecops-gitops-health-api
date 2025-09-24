@@ -1,0 +1,78 @@
+scanners:
+  - vuln
+  - secret
+  - license
+  - misconfig
+
+format:
+  - json
+  - sarif
+
+severity:
+  - HIGH
+  - CRITICAL
+
+exit-code: 1
+ignore-unfixed: true
+timeout: 5m
+
+vulnerability:
+  type:
+    - os
+    - library
+  sbom:
+    enabled: true
+    format: cyclonedx
+    output: reports/trivy/sbom.cyclonedx.json
+
+secret:
+  required: true
+  rules: # доп. правила можно подключать через .trivyignore/CI
+    - default: true
+
+misconfig:
+  include-non-failures: false
+  skip-dirs:
+    - .git
+    - .terraform
+    - node_modules
+    - dist
+    - build
+    - artifacts
+    - screenshots
+    - charts/bitnami_charts
+    - helm/values/values-dev
+    - __pycache__
+    - .venv
+  skip-files: []
+  kubernetes:
+    exclude: []
+  terraform:
+    exclude: []
+
+image:
+  severity:
+    - HIGH
+    - CRITICAL
+  ignore-unfixed: true
+
+cache:
+  dir: .trivycache
+  expiry: 168h
+
+ignorePaths:
+  - .git
+  - .trivycache
+
+ignore-policy: .trivyignore
+
+report:
+  path: reports/trivy/trivy-report.json
+  upload-artifact: true
+
+ci:
+  fail-on: HIGH,CRITICAL
+  save-reports:
+    - reports/trivy/trivy-report.json
+    - reports/trivy/trivy-report.sarif
+    - reports/trivy/sbom.cyclonedx.json

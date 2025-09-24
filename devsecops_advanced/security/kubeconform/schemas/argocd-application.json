@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "apiVersion": {
+      "type": "string",
+      "pattern": "^argoproj.io/v1alpha1$"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["Application"]
+    },
+    "metadata": {
+      "type": "object"
+    },
+    "spec": {
+      "type": "object",
+      "properties": {
+        "project": { "type": "string" },
+        "source": {
+          "type": "object",
+          "properties": {
+            "repoURL": { "type": "string" },
+            "path": { "type": "string" },
+            "targetRevision": { "type": "string" },
+            "chart": { "type": "string" }
+          },
+          "required": ["repoURL"]
+        },
+        "destination": {
+          "type": "object",
+          "properties": {
+            "server": { "type": "string" },
+            "namespace": { "type": "string" }
+          },
+          "required": ["server"]
+        },
+        "syncPolicy": {
+          "type": "object"
+        }
+      },
+      "required": ["project", "source", "destination"]
+    }
+  },
+  "required": ["apiVersion", "kind", "metadata", "spec"]
+}

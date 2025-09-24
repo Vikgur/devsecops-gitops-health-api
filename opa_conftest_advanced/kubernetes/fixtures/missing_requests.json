@@ -1,0 +1,12 @@
+{
+  "spec": {
+    "containers": [
+      {
+        "name": "app",
+        "resources": {
+          "limits": {"cpu": "500m"}
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+rules:
+  - id: no-eval
+    pattern: eval($X)
+    message: "Avoid use of eval(), security risk"
+    severity: ERROR
+    languages: [javascript, typescript]
+
+  - id: insecure-http
+    pattern: |
+      fetch("http://$X")
+    message: "Use HTTPS instead of HTTP"
+    severity: WARNING
+    languages: [javascript, typescript]

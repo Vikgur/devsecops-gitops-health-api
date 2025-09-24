@@ -1,0 +1,62 @@
+# === System / Editor ===
+*.swp
+*.swo
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# === Python (локально) ===
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+env/
+venv/
+
+# === Node / JS (для фронта) ===
+node_modules/
+npm-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# === Terraform ===
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraform.lock.hcl
+
+# === Ansible ===
+*.retry
+
+# === Reports and scan results (локальные и артефакты) ===
+reports/*
+!reports/.gitkeep
+
+# сохранены примеры отчетов для портфолио
+!reports_ci_examples/**
+
+# === Screenshots (оставлено для портфолио) ===
+!screenshots/**
+
+# === Security tools caches ===
+.semgrep/
+.gitleaks/
+.trivy/
+.checkov/
+.tflint.d/
+.cache/
+
+# === Local only ===
+*.env
+.env.*
+!.env.example

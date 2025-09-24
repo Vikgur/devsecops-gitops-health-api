@@ -1,0 +1,14 @@
+{
+  "services": {
+    "api": {
+      "image": "latest"
+    },
+    "db": {
+      "image": "postgres:15"
+    },
+    "web": {
+      "image": "nginx:1.25",
+      "ports": ["0.0.0.0"]
+    }
+  }
+}

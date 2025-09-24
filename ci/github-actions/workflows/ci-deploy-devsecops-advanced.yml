@@ -1,0 +1,1215 @@
+name: Full CI & Staging Deploy
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'backend/**'
+      - 'e2e_tests/**'
+      - 'frontend/**'
+      - 'helm/**'
+      - 'infra_compose/**'
+      - '.github/workflows/ci-deploy.yml'
+  pull_request:
+    paths:
+      - 'backend/**'
+      - 'e2e_tests/**'
+      - 'frontend/**'
+      - 'helm/**'
+      - 'infra_compose/**'
+
+jobs:
+  # УЛУЧШЕНО: === infra_compose LINTING ===
+  infra_compose-dotenv:
+    name: infra_compose Dotenv Linter
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+          cache: false         
+      - name: Install dotenv-linter
+        run: cargo install dotenv-linter
+      - name: Run dotenv-linter (table)
+        run: |
+          dotenv-linter scan infra_compose/ || true
+      - name: Run dotenv-linter (JSON)
+        run: |
+          mkdir -p reports/dotenv
+          dotenv-linter scan --format json infra_compose/ > reports/dotenv/infra-dotenv-report.json || true
+      - name: Upload dotenv-linter report
+        uses: actions/upload-artifact@v4
+        with:
+          name: infra-dotenv-report
+          path: reports/dotenv/infra-dotenv-report.json
+
+  infra_compose-yamllint:
+    name: infra_compose YAML Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python & yamllint
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pip
+          pip3 install yamllint
+      - name: Run yamllint
+        run: yamllint --no-warnings -c .yamllint.yml infra_compose/
+
+  infra_compose-shellcheck:
+    name: infra_compose Shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck jq
+      - name: Run ShellCheck (table)
+        run: |
+          find infra_compose/ -type f -perm /u=x,g=x,o=x -print0 \
+            | xargs -0 grep -Il '^#!.*\(sh\|bash\)' \
+            | xargs -r shellcheck || true
+      - name: Run ShellCheck (JSON)
+        run: |
+          mkdir -p reports/shellcheck
+          find infra_compose/ -type f -perm /u=x,g=x,o=x -print0 \
+            | xargs -0 grep -Il '^#!.*\(sh\|bash\)' \
+            | xargs -r shellcheck -f json > reports/shellcheck/infra-shellcheck-report.json || true
+      - name: Upload ShellCheck report
+        uses: actions/upload-artifact@v4
+        with:
+          name: infra-shellcheck-report
+          path: reports/shellcheck/infra-shellcheck-report.json
+
+  # === infra_compose DEVSECOPS ===
+  infra_compose-devsec-gitleaks:
+    name: infra_compose DevSecOps (Gitleaks secret scan)
+    runs-on: ubuntu-latest
+    needs:
+      - infra_compose-dotenv
+      - infra_compose-yamllint
+      - infra_compose-shellcheck
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: '1.21'
+          cache: false
+      - name: Install Gitleaks
+        run: go install github.com/zricethezav/gitleaks/v8@latest
+      - name: Add Go bin to PATH
+        run: echo "${HOME}/go/bin" >> $GITHUB_PATH
+      - name: Run Gitleaks
+        run: |
+          gitleaks detect \
+            --source infra_compose/ \
+            --report-path infra_compose/gitleaks-report.json \
+            --exit-code 1 \
+            --redact
+      - name: Upload Gitleaks report
+        uses: actions/upload-artifact@v4
+        with:
+          name: infra_compose-gitleaks-report
+          path: infra_compose/gitleaks-report.json
+
+# ВСТАВКА: === INFRA COMPOSE DEVSECOPS (Conftest OPA) ===
+  infra-compose-conftest:
+    name: Infra Compose DevSecOps (Conftest OPA policies)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Conftest
+        run: |
+          wget https://github.com/open-policy-agent/conftest/releases/download/v0.52.0/conftest_0.52.0_Linux_x86_64.tar.gz
+          tar xzf conftest_0.52.0_Linux_x86_64.tar.gz
+          sudo mv conftest /usr/local/bin/
+      - name: Run Conftest on Infra Compose
+        run: |
+          mkdir -p reports/devsecops_advanced/opa_conftest/infra_compose
+          conftest test opa_conftest_advanced/infra_compose/fixtures/ \
+            --policy opa_conftest_advanced/infra_compose/policies \
+            --output json > reports/devsecops_advanced/opa_conftest/infra_compose/opa-conftest-infra-compose-report.json
+      - name: Run Conftest unit tests (Infra Compose policies)
+        run: conftest verify opa_conftest_advanced/infra_compose/test
+
+  # ВСТАВКА: === TERRAFORM LINTING ===
+  terraform-tflint:
+    name: Terraform TFLint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run TFLint
+        uses: terraform-linters/setup-tflint@v4
+      - run: |
+          mkdir -p reports/tflint
+          tflint --init
+          tflint --format json > reports/tflint/report.json
+    continue-on-error: false
+
+  # ВСТАВКА: === TERRAFORM DEVSECOPS ===
+  terraform-checkov:
+    name: Terraform DevSecOps (Checkov IaC scan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Checkov
+        uses: bridgecrewio/checkov-action@master
+        with:
+          quiet: true
+          framework: terraform,kubernetes
+          output_format: json
+          output_file_path: reports/checkov/report.json
+    continue-on-error: false
+
+# ВСТАВКА: === TERRAFORM DEVSECOPS (Conftest OPA) ===
+  terraform-conftest:
+    name: Terraform DevSecOps (Conftest OPA policies)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Conftest
+        run: |
+          wget https://github.com/open-policy-agent/conftest/releases/download/v0.52.0/conftest_0.52.0_Linux_x86_64.tar.gz
+          tar xzf conftest_0.52.0_Linux_x86_64.tar.gz
+          sudo mv conftest /usr/local/bin/
+      - name: Run Conftest on Terraform
+        run: |
+          mkdir -p reports/conftest/terraform
+          conftest test terraform/ \
+            --policy conftest/terraform/policies \
+            --output json > reports/conftest/terraform/report.json
+
+      - name: Run Conftest unit tests
+        run: conftest verify conftest/terraform/tests/security_test.rego
+
+  # ВСТАВКА: === INFRA LINTING ===
+  infra-ansible-lint:
+    name: Infra Lint (ansible-lint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ansible-lint
+        run: pip install ansible ansible-lint
+      - name: Run ansible-lint
+        run: ansible-lint infra/ --nocolor -v -p > reports/ansible-lint/report.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: infra-ansible-lint-report
+          path: reports/ansible-lint
+
+  # ВСТАВКА: === ANSIBLE DEVSECOPS ===
+  ansible-devsec-semgrep:
+    name: Ansible DevSecOps (Semgrep)
+    runs-on: ubuntu-latest
+    needs: [ansible-lint]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Semgrep
+        run: pip install semgrep
+      - name: Run Semgrep on Ansible
+        run: semgrep --config .semgrep/ansible.yml ansible/ --json > reports/semgrep/ansible.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ansible-semgrep-report
+          path: reports/semgrep
+
+  ansible-devsec-checkov:
+    name: Ansible DevSecOps (Checkov IaC scan)
+    runs-on: ubuntu-latest
+    needs: [ansible-lint]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Checkov
+        run: pip install checkov
+      - name: Run Checkov on Ansible
+        run: checkov -d ansible/ --framework ansible -o json > reports/checkov/ansible.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ansible-checkov-report
+          path: reports/checkov
+
+  # УЛУЧШЕНО: === HELM LINTING ===
+  helm-dotenv:
+    name: Helm Dotenv Linter
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+          cache: false
+      - name: Install dotenv-linter
+        run: cargo install dotenv-linter
+      - name: Run dotenv-linter (table)
+        run: |
+          dotenv-linter scan helm/ || true
+      - name: Run dotenv-linter (JSON)
+        run: |
+          mkdir -p reports/dotenv
+          dotenv-linter scan --format json helm/ > reports/dotenv/helm-dotenv-report.json || true
+      - name: Upload dotenv-linter report
+        uses: actions/upload-artifact@v4
+        with:
+          name: helm-dotenv-report
+          path: reports/dotenv/helm-dotenv-report.json
+
+  helm-yamllint:
+    name: Helm YAML Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python & yamllint
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pip
+          pip3 install yamllint
+      - name: Run yamllint
+        run: yamllint --no-warnings -c .yamllint.yml helm/
+
+  helm-shellcheck:
+    name: Helm Shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Run shellcheck on all scripts
+        run: |
+          find helm/ -type f -perm /u=x,g=x,o=x -print0 \
+            | xargs -0 grep -Il '^#!.*\(sh\|bash\)' \
+            | xargs -r shellcheck
+
+  helm-helm-lint:
+    name: Helm Linter
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.14.4
+      - name: Lint Helm charts and save reports
+        run: |
+          mkdir -p reports/helm
+          for chart in charts/*; do
+            if [ -d "$chart" ]; then
+              chart_name=$(basename "$chart")
+              echo "==> helm lint $chart"
+              helm lint "$chart" -f helm/values/${chart_name}.yaml \
+                | tee "reports/helm/lint-${chart_name}.log"
+            fi
+          done
+      - name: Upload Helm lint reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: helm-lint-reports
+          path: reports/helm/
+
+  helm-helmfile-lint:
+    name: Helmfile Lint (safe)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Helmfile
+        run: |
+          curl -sL https://github.com/helmfile/helmfile/releases/download/v0.160.0/helmfile_0.160.0_linux_amd64.tar.gz | tar xz
+          sudo mv helmfile /usr/local/bin/
+      - name: Run helmfile lint (table)
+        run: |
+          set +e
+          VERSION=1.0.0 helmfile -f helm/helmfile.prod.gotmpl lint --skip-deps | tee helmfile-lint.log
+          echo "helmfile lint exited with code $?"
+          set -e
+      - name: Convert helmfile lint log to JSON
+        run: |
+          mkdir -p reports/helmfile
+          jq -Rs '{output: .}' helmfile-lint.log > reports/helmfile/helmfile-lint-report.json
+      - name: Upload helmfile lint report
+        uses: actions/upload-artifact@v4
+        with:
+          name: helmfile-lint-report
+          path: reports/helmfile/helmfile-lint-report.json
+  
+  # УЛУЧШЕНО: === HELM KUBECONFORM ===
+  helm-kubeconform:
+    name: Helm Kubeconform
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install tools
+        run: |
+          curl -sL https://github.com/helmfile/helmfile/releases/download/v0.160.0/helmfile_0.160.0_linux_amd64.tar.gz | tar xz
+          sudo mv helmfile /usr/local/bin/
+          curl -sL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz
+          sudo mv kubeconform /usr/local/bin/
+          curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+      - name: Build chart dependencies
+        run: |
+          helm dependency build bitnami_charts/bitnami/postgresql
+      - name: Render templates
+        run: |
+          mkdir -p rendered
+          VERSION=1.0.0 helmfile -f helm/helmfile.prod.gotmpl template --skip-deps > rendered/all.yaml
+          csplit -sz -f rendered/split- rendered/all.yaml '/^---$/' '{*}'
+          sed -i '/^---$/d' rendered/split-*
+          for f in rendered/split-*; do mv "$f" "$f.yaml"; done
+      - name: Run kubeconform with CRDs
+        run: |
+          mkdir -p reports/kubeconform
+          set +e
+          for f in rendered/*.yaml; do
+            echo "::group::Validating $f"
+            kubeconform -strict -summary \
+              -schema-location default \
+              -schema-location https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/crds/full-crd-openapi.yaml \
+              -schema-location https://raw.githubusercontent.com/argoproj/argo-rollouts/master/manifests/crds/openapi/all.json \
+              "$f" | tee -a reports/kubeconform/report.txt
+            echo "::endgroup::"
+          done
+          set -e
+
+  # === HELM DEVSECOPS ===
+  helm-devsec-gitleaks:
+    name: Helm DevSecOps (Gitleaks secret scan)
+    runs-on: ubuntu-latest
+    needs:
+      - helm-dotenv
+      - helm-yamllint
+      - helm-shellcheck
+      - helm-helm-lint
+      - helm-helmfile-lint
+      - helm-kubeconform
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: '1.21'
+          cache: false
+      - name: Install Gitleaks
+        run: go install github.com/zricethezav/gitleaks/v8@latest
+      - name: Add Go bin to PATH
+        run: echo "${HOME}/go/bin" >> $GITHUB_PATH
+      - name: Run Gitleaks
+        run: |
+          gitleaks detect \
+            --source helm/ \
+            --report-path helm/gitleaks-report.json \
+            --exit-code 1 \
+            --redact
+      - name: Upload Gitleaks report
+        uses: actions/upload-artifact@v4
+        with:
+          name: helm-gitleaks-report
+          path: helm/gitleaks-report.json
+
+  # УЛУЧШЕНО: === ВНЕДРЕНА ГЕНЕРАЦИЯ ОТЧЕТА ===
+  helm-devsec-semgrep:
+    name: Helm DevSecOps (Semgrep)
+    runs-on: ubuntu-latest
+    needs:
+      - helm-dotenv
+      - helm-yamllint
+      - helm-shellcheck
+      - helm-helm-lint
+      - helm-helmfile-lint
+      - helm-kubeconform
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Install Semgrep
+        run: pip install semgrep
+      - name: Run Semgrep (SAST)
+        run: |
+          semgrep \
+            --config p/ci \
+            --severity ERROR \
+            --error \
+            --json \
+            --output reports/semgrep/helm-semgrep.json \
+            helm/
+      - name: Upload Semgrep report
+        uses: actions/upload-artifact@v4
+        with:
+          name: helm-semgrep-report
+          path: reports/semgrep/helm-semgrep.json
+
+  # УЛУЧШЕНО: === HELM DEVSECOPS TRIVY ===
+  helm-devsec-trivy-config:
+    name: Helm DevSecOps (Trivy Config scan)
+    runs-on: ubuntu-latest
+    needs:
+      - helm-dotenv
+      - helm-yamllint
+      - helm-shellcheck
+      - helm-helm-lint
+      - helm-helmfile-lint
+      - helm-kubeconform
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Trivy
+        run: |
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+      - name: Run Trivy Config scan (table)
+        run: |
+          trivy config \
+            --scanners config,secret,license \
+            --ignorefile .trivyignore \
+            --exit-code 0 \
+            --severity HIGH,CRITICAL \
+            --format table \
+            helm/
+      - name: Run Trivy Config scan (JSON)
+        run: |
+          mkdir -p reports/trivy
+          trivy config \
+            --scanners config,secret,license \
+            --ignorefile .trivyignore \
+            --exit-code 0 \
+            --severity HIGH,CRITICAL \
+            --format json \
+            --output reports/trivy/helm-trivy-config.json \
+            helm/
+      - name: Generate SBOM (CycloneDX)
+        run: |
+          trivy config \
+            --scanners config \
+            --ignorefile .trivyignore \
+            --format cyclonedx \
+            --output reports/trivy/helm-trivy-config-sbom.json \
+            helm/
+      - name: Upload Trivy Config reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: helm-trivy-config-reports
+          path: reports/trivy/
+
+  helm-devsec-polaris:
+    name: Helm DevSecOps (Polaris)
+    runs-on: ubuntu-latest
+    needs:
+      - helm-dotenv
+      - helm-yamllint
+      - helm-shellcheck
+      - helm-helm-lint
+      - helm-helmfile-lint
+      - helm-kubeconform
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Helm
+        run: |
+          curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+      - name: Install Helmfile
+        run: |
+          curl -sL https://github.com/helmfile/helmfile/releases/download/v0.160.0/helmfile_0.160.0_linux_amd64.tar.gz | tar xz
+          sudo mv helmfile /usr/local/bin/
+      - name: Install Polaris
+        run: |
+          curl -sL https://github.com/FairwindsOps/polaris/releases/latest/download/polaris_linux_amd64.tar.gz | tar -xz
+          sudo mv polaris /usr/local/bin/
+      - name: Render Helm templates
+        run: |
+          mkdir -p rendered
+          helm dependency build bitnami_charts/bitnami/postgresql
+          VERSION=1.0.0 helmfile -f helm/helmfile.prod.gotmpl template --skip-deps > rendered.yaml
+          csplit -sz -f rendered/split- rendered.yaml '/^---$/' '{*}'
+          sed -i '/^---$/d' rendered/split-*
+          for f in rendered/split-*; do mv "$f" "$f.yaml"; done
+      - name: Run Polaris
+        run: |
+          polaris audit --audit-path rendered/ --format json --output-file polaris-report.json || true
+      - name: Upload Polaris report
+        uses: actions/upload-artifact@v4
+        with:
+          name: helm-polaris-report
+          path: polaris-report.json
+
+  # ВСТАВКА: === HELM DEVSECOPS (Checkov) ===
+  helm-devsec-checkov:
+    name: Helm DevSecOps (Checkov IaC scan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render Helm manifests
+        run: |
+          mkdir -p reports/checkov
+          helm dependency update helm/
+          helm template test-release helm/ > rendered.yaml
+      - name: Run Checkov
+        uses: bridgecrewio/checkov-action@master
+        with:
+          quiet: true
+          framework: kubernetes
+          output_format: json
+          output_file_path: reports/checkov/helm-report.json
+
+# ВСТАВКА: === HELM DEVSECOPS (Conftest OPA - values) ===
+  helm-devsec-opa:
+    name: Helm DevSecOps (Conftest OPA values.yaml)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Conftest
+        run: |
+          wget https://github.com/open-policy-agent/conftest/releases/download/v0.52.0/conftest_0.52.0_Linux_x86_64.tar.gz
+          tar xzf conftest_0.52.0_Linux_x86_64.tar.gz
+          sudo mv conftest /usr/local/bin/
+      - name: Run Conftest on Helm values
+        run: |
+          mkdir -p reports/devsecops_advanced/opa_conftest/helm
+          conftest test helm/values.yaml \
+            --policy opa_conftest_advanced/helm/policies \
+            --output json > reports/devsecops_advanced/opa_conftest/helm/report.json
+      - name: Run Conftest unit tests (Helm policies)
+        run: conftest verify opa_conftest_advanced/helm/tests
+
+# ВСТАВКА: === KUBERNETES DEVSECOPS (Conftest OPA - rendered manifests) ===
+  k8s-devsec-opa:
+    name: Kubernetes DevSecOps (Conftest OPA rendered manifests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Conftest
+        run: |
+          wget https://github.com/open-policy-agent/conftest/releases/download/v0.52.0/conftest_0.52.0_Linux_x86_64.tar.gz
+          tar xzf conftest_0.52.0_Linux_x86_64.tar.gz
+          sudo mv conftest /usr/local/bin/
+      - name: Render Helm manifests
+        run: |
+          mkdir -p reports/devsecops_advanced/opa_conftest/kubernetes
+          helm dependency update helm/
+          helm template test-release helm/ > rendered.yaml
+      - name: Run Conftest on Kubernetes manifests
+        run: |
+          conftest test rendered.yaml \
+            --policy opa_conftest_advanced/kubernetes/policies \
+            --output json > reports/devsecops_advanced/opa_conftest/kubernetes/report.json
+      - name: Run Conftest unit tests (Kubernetes policies)
+        run: conftest verify opa_conftest_advanced/kubernetes/tests
+
+  # === E2E ТЕСТЫ БАЗОВЫЕ ПРОВЕРКИ ===
+  e2e-pre-commit:
+    name: E2E tests Pre-commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pre-commit
+        run: pip install pre-commit
+      - name: Run pre-commit on e2e_tests
+        run: pre-commit run --show-diff-on-failure --files e2e_tests
+
+  e2e-linter:
+    name: E2E tests Linter
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: e2e_tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('e2e_tests/requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+      - name: Install Black
+        run: pip install black
+      - name: Run Black check
+        run: black --check .
+
+  # ВСТАВКА: === E2E LINTING (Flake8) ===
+  e2e-flake8:
+    name: E2E Lint (Flake8)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Flake8
+        run: pip install flake8
+      - name: Run Flake8
+        run: flake8 e2e_tests/ --exit-zero --format=html --htmldir=reports/flake8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-flake8-report
+          path: reports/flake8
+
+  # ВСТАВКА: === E2E LINTING (MyPy) ===
+  e2e-mypy:
+    name: E2E Lint (MyPy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install MyPy
+        run: pip install mypy
+      - name: Run MyPy
+        run: mypy e2e_tests/ --strict --junit-xml reports/mypy/results.xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-mypy-report
+          path: reports/mypy
+
+  # ВСТАВКА: === E2E LINTING (Isort) ===
+  e2e-isort:
+    name: E2E Lint (Isort)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Isort
+        run: pip install isort
+      - name: Run Isort
+        run: isort e2e_tests/ --check-only --diff > reports/isort/report.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-isort-report
+          path: reports/isort
+
+  # УЛУЧШЕНО: === E2E ТЕСТЫ Semgrep + Trivy FS===
+  e2e-devsec-code-scan:
+    name: E2E tests DevSecOps (Semgrep + Trivy FS)
+    runs-on: ubuntu-latest
+    needs: [e2e-pre-commit, e2e-linter]
+    defaults:
+      run:
+        working-directory: e2e_tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Semgrep & Trivy
+        run: |
+          pip install semgrep
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+      - name: Run Semgrep (SAST)
+        run: semgrep scan --config auto
+      - name: Run Trivy FS scan (table)
+        run: |
+          trivy fs \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --exit-code 0 \
+            --severity HIGH,CRITICAL \
+            --no-progress \
+            --format table \
+            .
+      - name: Run Trivy FS scan (JSON)
+        run: |
+          mkdir -p reports/trivy
+          trivy fs \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --exit-code 0 \
+            --severity HIGH,CRITICAL \
+            --no-progress \
+            --format json \
+            --output reports/trivy/e2e-trivy-fs.json \
+            .
+      - name: Generate SBOM (CycloneDX)
+        run: |
+          trivy fs \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --format cyclonedx \
+            --output reports/trivy/e2e-trivy-sbom.json \
+            .
+      - name: Upload Trivy FS reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-trivy-fs-reports
+          path: reports/trivy/
+
+  # === BACKEND ПРОВЕРКИ И СБОРКА ОБРАЗОВ ===
+  backend-pre-commit:
+    name: Back Pre-commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('backend/requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+      - name: Install pre-commit
+        run: pip install pre-commit
+      - name: Run pre-commit hooks on backend
+        run: pre-commit run --show-diff-on-failure --files backend
+
+  backend-linter:
+    name: Back Linter
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('backend/requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+      - name: Install Black
+        run: pip install black
+      - name: Run Black check
+        run: black --check .
+
+  # ВСТАВКА: === BACKEND LINTING (Flake8) ===
+  backend-flake8:
+    name: Back Lint (Flake8)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Flake8
+        run: pip install flake8
+      - name: Run Flake8
+        run: flake8 backend/ --exit-zero --format=html --htmldir=reports/flake8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-flake8-report
+          path: reports/flake8
+
+  # ВСТАВКА: === BACKEND LINTING (MyPy) ===
+  backend-mypy:
+    name: Back Lint (MyPy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install MyPy
+        run: pip install mypy
+      - name: Run MyPy
+        run: mypy backend/ --strict --junit-xml reports/mypy/results.xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-mypy-report
+          path: reports/mypy
+
+  # ВСТАВКА: === BACKEND LINTING (Isort) ===
+  backend-isort:
+    name: Back Lint (Isort)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Isort
+        run: pip install isort
+      - name: Run Isort
+        run: isort backend/ --check-only --diff > reports/isort/report.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-isort-report
+          path: reports/isort
+
+  # УЛУЧШЕНО: === BACKEND CODE SCAN (Semgrep + Trivy FS)===
+  backend-devsec-code-scan:
+    name: Back DevSecOps (Semgrep + Trivy FS)
+    runs-on: ubuntu-latest
+    needs:
+      - backend-pre-commit
+      - backend-linter
+      - backend-unit
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Semgrep & Trivy
+        run: |
+          pip install semgrep
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+      - name: Run Semgrep (SAST)
+        run: semgrep scan --config auto
+      - name: Run Trivy FS scan (table)
+        run: |
+          trivy fs \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --exit-code 0 \
+            --severity HIGH,CRITICAL \
+            --no-progress \
+            --format table \
+            .
+      - name: Run Trivy FS scan (JSON)
+        run: |
+          mkdir -p reports/trivy
+          trivy fs \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --exit-code 0 \
+            --severity HIGH,CRITICAL \
+            --no-progress \
+            --format json \
+            --output reports/trivy/backend-trivy-fs.json \
+            .
+      - name: Generate SBOM (CycloneDX)
+        run: |
+          trivy fs \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --format cyclonedx \
+            --output reports/trivy/backend-trivy-sbom.json \
+            .
+      - name: Upload Trivy FS reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-trivy-fs-reports
+          path: reports/trivy/
+
+  # УЛУЧШЕНО: === BACKEND IMAGE SCAN (Trivy)===
+  backend-devsec-image-scan:
+    name: Back DevSecOps image scan (Trivy)
+    runs-on: ubuntu-latest
+    needs: backend-create-image
+    steps:
+      - name: Install Trivy
+        run: |
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull built image from GHCR
+        run: |
+          IMAGE=ghcr.io/vik-devops-lab/health-api-backend
+          docker pull $IMAGE:latest
+      - name: Run Trivy image scan (table)
+        run: |
+          IMAGE=ghcr.io/vik-devops-lab/health-api-backend
+          trivy image \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --exit-code 1 \
+            --severity HIGH,CRITICAL \
+            --no-progress \
+            --format table \
+            $IMAGE:latest
+      - name: Run Trivy image scan (JSON)
+        run: |
+          mkdir -p reports/trivy
+          IMAGE=ghcr.io/vik-devops-lab/health-api-backend
+          trivy image \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --exit-code 1 \
+            --severity HIGH,CRITICAL \
+            --no-progress \
+            --format json \
+            --output reports/trivy/backend-trivy-image.json \
+            $IMAGE:latest
+      - name: Generate SBOM (CycloneDX)
+        run: |
+          IMAGE=ghcr.io/vik-devops-lab/health-api-backend
+          trivy image \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --format cyclonedx \
+            --output reports/trivy/backend-trivy-sbom.json \
+            $IMAGE:latest
+      - name: Upload Trivy image reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-trivy-image-reports
+          path: reports/trivy/
+
+  # УЛУЧШЕНО: === FRONTEND ПРОВЕРКИ И СБОРКА ОБРАЗОВ ===
+  frontend-pre-commit:
+    name: Front Pre-commit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pre-commit
+        run: pip install pre-commit
+      - name: Run pre-commit hooks
+        run: pre-commit run --all-files
+
+  frontend-linter:
+    name: Frontend Linter (ESLint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install dependencies
+        run: npm ci --prefix frontend
+      - name: Run ESLint
+        run: npm run lint --prefix frontend
+      - name: Save ESLint report
+        run: |
+          mkdir -p reports/frontend
+          npm run lint --prefix frontend -- --format json \
+            > reports/frontend/eslint-report.json || true
+      - name: Upload ESLint report
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-eslint-report
+          path: reports/frontend/eslint-report.json
+  
+  # ВСТАВКА: === FRONTEND LINTING (Prettier) ===
+  frontend-prettier:
+    name: Front Lint (Prettier)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install dependencies
+        run: npm ci --prefix frontend
+      - name: Run Prettier
+        run: npx prettier "frontend/**/*.{js,ts,tsx,jsx,json,css,md,yml,yaml}" --check | tee reports/prettier/report.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-prettier-report
+          path: reports/prettier
+
+  # УЛУЧШЕНО: === FRONTEND CODE SCAN (Semgrep + Trivy FS)===
+  frontend-devsec-code-scan:
+    name: Front DevSecOps (Semgrep + Trivy FS)
+    runs-on: ubuntu-latest
+    needs:
+      - frontend-pre-commit
+      - frontend-linter
+      - frontend-unit
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Semgrep & Trivy
+        run: |
+          pip install semgrep
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+      - name: Run Semgrep (SAST)
+        run: semgrep scan --config auto
+      - name: Run Trivy FS scan (table)
+        run: |
+          trivy fs \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --exit-code 0 \
+            --severity HIGH,CRITICAL \
+            --no-progress \
+            --format table \
+            .
+      - name: Run Trivy FS scan (JSON)
+        run: |
+          mkdir -p reports/trivy
+          trivy fs \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --exit-code 0 \
+            --severity HIGH,CRITICAL \
+            --no-progress \
+            --format json \
+            --output reports/trivy/frontend-trivy-fs.json \
+            .
+      - name: Generate SBOM (CycloneDX)
+        run: |
+          trivy fs \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --format cyclonedx \
+            --output reports/trivy/frontend-trivy-sbom.json \
+            .
+      - name: Upload Trivy FS reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-trivy-fs-reports
+          path: reports/trivy/
+
+  # УЛУЧШЕНО: === FRONTEND IMAGE SCAN (Trivy)===
+  frontend-devsec-image-scan:
+    name: Front DevSecOps image scan (Trivy)
+    runs-on: ubuntu-latest
+    needs: frontend-create-image
+    steps:
+      - name: Install Trivy
+        run: |
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull built image from GHCR
+        run: |
+          IMAGE=ghcr.io/vik-devops-lab/health-api-frontend
+          docker pull $IMAGE:latest
+      - name: Run Trivy image scan (table)
+        run: |
+          IMAGE=ghcr.io/vik-devops-lab/health-api-frontend
+          trivy image \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --exit-code 1 \
+            --severity HIGH,CRITICAL \
+            --no-progress \
+            --format table \
+            $IMAGE:latest
+      - name: Run Trivy image scan (JSON)
+        run: |
+          mkdir -p reports/trivy
+          IMAGE=ghcr.io/vik-devops-lab/health-api-frontend
+          trivy image \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --exit-code 1 \
+            --severity HIGH,CRITICAL \
+            --no-progress \
+            --format json \
+            --output reports/trivy/frontend-trivy-image.json \
+            $IMAGE:latest
+      - name: Generate SBOM (CycloneDX)
+        run: |
+          IMAGE=ghcr.io/vik-devops-lab/health-api-frontend
+          trivy image \
+            --scanners vuln,secret,license \
+            --ignorefile .trivyignore \
+            --format cyclonedx \
+            --output reports/trivy/frontend-trivy-sbom.json \
+            $IMAGE:latest
+      - name: Upload Trivy image reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-trivy-image-reports
+          path: reports/trivy/
+
+  # === ВСТАВКА: ПОДПИСЬ STAGE ОБРАЗОВ ЧЕРЕЗ Cosign keyless (OIDC GitHub Actions)===
+  sign-images:
+    name: Cosign Sign Images (keyless OIDC)
+    needs: deploy-stage-e2e-tests
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write      # нужно для OIDC
+      contents: read
+      packages: write
+    env:
+      GHCR_REGISTRY: ghcr.io
+      GHCR_ORG: vik-devops-lab
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.GHCR_REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Cosign
+        uses: sigstore/cosign-installer@v3.5.0
+
+      - name: Set image tag for stage
+        id: vars
+        run: |
+          SHA_SHORT=$(echo "${GITHUB_SHA}" | cut -c1-7)
+          echo "tag=stage-${SHA_SHORT}" >> $GITHUB_OUTPUT
+
+      - name: Build & push backend image
+        uses: docker/build-push-action@v4
+        with:
+          context: ./backend
+          push: true
+          tags: |
+            ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_ORG }}/health-api-backend:${{ steps.vars.outputs.tag }}
+
+      - name: Sign backend image with keyless OIDC
+        run: |
+          mkdir -p reports/cosign
+          cosign sign \
+            ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_ORG }}/health-api-backend:${{ steps.vars.outputs.tag }} \
+            | jq -Rs '{signed_image: .}' > reports/cosign/backend-sign-report.json
+
+      - name: Build & push frontend image
+        uses: docker/build-push-action@v4
+        with:
+          context: ./frontend
+          push: true
+          tags: |
+            ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_ORG }}/health-api-frontend:${{ steps.vars.outputs.tag }}
+
+      - name: Sign frontend image with keyless OIDC
+        run: |
+          mkdir -p reports/cosign
+          cosign sign \
+            ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_ORG }}/health-api-frontend:${{ steps.vars.outputs.tag }} \
+            | jq -Rs '{signed_image: .}' > reports/cosign/frontend-sign-report.json
+
+      - name: Upload Cosign sign reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: cosign-sign-reports
+          path: reports/cosign/

@@ -1,0 +1,19 @@
+framework: 
+  - terraform
+  - kubernetes
+quiet: false
+download-external-modules: true
+evaluate-variables: true
+hard-fail-on:
+  - HIGH
+  - CRITICAL
+skip-path:
+  - ".terraform"
+  - "**/tests/**"
+skip-check:
+  - CKV_YC_11   # Security group должна быть назначена NIC — исключение для текущей схемы
+  - CKV2_AWS_16 # Example: слишком строгий для demo
+output: 
+  - cli
+  - json
+  - junitxml

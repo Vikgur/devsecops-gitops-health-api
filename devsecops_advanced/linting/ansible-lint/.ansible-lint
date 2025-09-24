@@ -1,0 +1,28 @@
+skip_list:
+  - experimental                # отключаем нестабильные проверки
+  - fqcn-builtins               # отключаем требование полного FQCN для встроенных модулей (можно включить позже)
+
+warn_list:
+  - yaml                        # предупреждения по YAML-формату
+  - risky-shell-pipe            # использование pipe в shell
+  - risky-file-permissions      # небезопасные права на файлы
+  - command-instead-of-module   # использование shell/command вместо модулей
+  - no-changed-when             # нет условия changed_when для команд
+
+parseable: true
+profile: production
+mock_roles:
+  - common
+  - security
+  - monitoring
+
+# максимальная глубина проверки include/import
+exclude_paths:
+  - .tox
+  - .venv
+  - node_modules
+  - __pycache__
+  - tests/
+
+# Требования к коллекциям (если roles используют community.*)
+requirements: requirements.yml

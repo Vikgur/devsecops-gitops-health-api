@@ -1,0 +1,10 @@
+---
+collections:
+  - name: ansible.posix
+    version: "*"
+  - name: community.general
+    version: "*"
+  - name: community.docker
+    version: "*"
+  - name: community.kubernetes
+    version: "*"

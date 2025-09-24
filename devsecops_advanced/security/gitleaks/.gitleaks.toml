@@ -1,0 +1,32 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Global allowlist"
+files = [
+  "go.sum",
+  "package-lock.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "poetry.lock",
+  "Pipfile.lock"
+]
+commits = []
+regexes = [
+  '''(?i)^(example|dummy|test|sample)_?(key|secret|token|password).*$''',
+  '''(?i)loremipsumdolor.{10,}'''
+]
+
+[rule]
+description = "Generic API Key"
+id = "generic-api-key"
+regex = '''(?i)(api[_-]?key|apikey|api[_-]?token|apitoken)[\s:=]+[0-9a-zA-Z\-_.]{16,}'''
+tags = ["key", "api", "token"]
+
+[report]
+format = "json"
+path = "reports/gitleaks/gitleaks-report.json"
+
+[entropy]
+# минимальная энтропия, чтобы отсеивать ложные совпадения
+min = 3.5
